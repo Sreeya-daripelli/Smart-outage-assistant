@@ -1,6 +1,7 @@
 """Hindsight Cloud memory integration using the official hindsight-client SDK."""
 
 import asyncio
+import json
 import logging
 import re
 from typing import Optional
@@ -16,6 +17,7 @@ from app.models import (
     IncidentRecord,
     IncidentRequest,
     MatchedIncidentSummary,
+    NecessaryCondition,
 )
 from app.store import incident_store
 
@@ -102,9 +104,18 @@ def format_incident_for_hindsight(incident: IncidentRecord) -> str:
     else:
         failed_block = "  - (none recorded)"
 
+    deps_str = json.dumps(env.dependencies) if env.dependencies else "{}"
+    conds_str = (
+        json.dumps([c.model_dump() for c in incident.necessary_conditions])
+        if incident.necessary_conditions
+        else "[]"
+    )
+    resolution_text = incident.resolution or incident.fix_that_worked or "none verified yet"
+
     return (
         f"[INCIDENT_ID: {incident.id}]\n"
         f"Title: {incident.title}\n"
+        f"Outcome: {incident.outcome}\n"
         f"Verified Status: {incident.verified_status} "
         f"({'TRUSTED human-engineer verified outcome' if incident.verified_status == 'verified' else 'UNVERIFIED new incident - do NOT treat as trusted fix'})\n"
         f"Timestamp: {incident.timestamp}\n"
@@ -114,11 +125,14 @@ def format_incident_for_hindsight(incident: IncidentRecord) -> str:
         f"  - Region: {env.region}\n"
         f"  - Load: {env.load}\n"
         f"  - Config: {env.config or 'default'}\n"
+        f"  - Dependencies: {deps_str}\n"
         f"Symptoms: {incident.symptoms}\n"
         f"Key Log Lines:\n{logs_block}\n"
         f"Root Cause: {incident.root_cause or 'under investigation'}\n"
+        f"Resolution: {resolution_text}\n"
         f"Fix That Worked: {incident.fix_that_worked or 'none verified yet'}\n"
         f"Fixes That Failed:\n{failed_block}\n"
+        f"Necessary Conditions (JSON): {conds_str}\n"
     )
 
 
@@ -131,6 +145,7 @@ def parse_incident_from_hindsight(
 
     lines = original_text.splitlines()
     title = ""
+    outcome = "unverified"
     verified_status = "unverified"
     timestamp = ""
     service = ""
@@ -138,11 +153,14 @@ def parse_incident_from_hindsight(
     region = "unknown"
     load = "normal"
     config = ""
+    dependencies: dict[str, str] = {}
     symptoms = ""
     root_cause = ""
+    resolution = ""
     fix_that_worked = ""
     key_log_lines: list[str] = []
     fixes_that_failed: list[FailedFixAttempt] = []
+    necessary_conditions: list[NecessaryCondition] = []
     section = ""
 
     for raw in lines:
@@ -150,8 +168,13 @@ def parse_incident_from_hindsight(
         if line.startswith("Title:"):
             title = line[len("Title:") :].strip()
             section = ""
+        elif line.startswith("Outcome:"):
+            val = line[len("Outcome:") :].strip()
+            if val in {"verified_success", "verified_failed", "unverified"}:
+                outcome = val
+            section = ""
         elif line.startswith("Verified Status:"):
-            verified_status = "verified" if "verified" in line.split()[2:3] or line[len("Verified Status:") :].strip().startswith("verified") else "unverified"
+            verified_status = "verified" if line[len("Verified Status:") :].strip().startswith("verified") else "unverified"
             section = ""
         elif line.startswith("Timestamp:"):
             timestamp = line[len("Timestamp:") :].strip()
@@ -167,12 +190,25 @@ def parse_incident_from_hindsight(
             rc = line[len("Root Cause:") :].strip()
             root_cause = "" if rc == "under investigation" else rc
             section = ""
+        elif line.startswith("Resolution:"):
+            res = line[len("Resolution:") :].strip()
+            resolution = "" if res == "none verified yet" else res
+            section = ""
         elif line.startswith("Fix That Worked:"):
             fx = line[len("Fix That Worked:") :].strip()
             fix_that_worked = "" if fx == "none verified yet" else fx
             section = ""
         elif line == "Fixes That Failed:":
             section = "failed"
+        elif line.startswith("Necessary Conditions (JSON):"):
+            raw_json = line[len("Necessary Conditions (JSON):") :].strip()
+            try:
+                parsed_conds = json.loads(raw_json)
+                if isinstance(parsed_conds, list):
+                    necessary_conditions = [NecessaryCondition.model_validate(c) for c in parsed_conds]
+            except Exception:
+                pass
+            section = ""
         elif section == "env" and line.startswith("- "):
             item = line[2:]
             if item.startswith("Service:"):
@@ -186,6 +222,14 @@ def parse_incident_from_hindsight(
             elif item.startswith("Config:"):
                 cfg = item[len("Config:") :].strip()
                 config = "" if cfg == "default" else cfg
+            elif item.startswith("Dependencies:"):
+                raw_deps = item[len("Dependencies:") :].strip()
+                try:
+                    parsed_deps = json.loads(raw_deps)
+                    if isinstance(parsed_deps, dict):
+                        dependencies = {str(k): str(v) for k, v in parsed_deps.items()}
+                except Exception:
+                    pass
         elif section == "logs" and line.startswith("- "):
             log_line = line[2:].strip()
             if log_line != "(none)":
@@ -220,10 +264,14 @@ def parse_incident_from_hindsight(
             region=region or str(meta.get("region", "unknown")),
             load=load or str(meta.get("load", "normal")),
             config=config,
+            dependencies=dependencies,
         ),
         root_cause=root_cause,
-        fix_that_worked=fix_that_worked,
+        resolution=resolution or fix_that_worked,
+        fix_that_worked=fix_that_worked or resolution,
         fixes_that_failed=fixes_that_failed,
+        necessary_conditions=necessary_conditions,
+        outcome=outcome,  # type: ignore[arg-type]
         verified_status="verified" if verified_status == "verified" else "unverified",
         timestamp=timestamp or str(meta.get("timestamp", "")),
     )
@@ -330,8 +378,10 @@ class HindsightMemoryManager:
 
         if outcome == "worked":
             incident.fix_that_worked = fix_applied
+            incident.resolution = fix_applied
             if notes and not incident.root_cause:
                 incident.root_cause = notes
+            incident.outcome = "verified_success"
             incident.verified_status = "verified"
         else:
             why_text = notes or "Engineer marked fix as failed under these environment conditions."
@@ -348,6 +398,7 @@ class HindsightMemoryManager:
                 )
             )
             # An engineer-verified failure is trusted negative evidence in memory.
+            incident.outcome = "verified_failed" if not incident.fix_that_worked else "verified_success"
             incident.verified_status = "verified"
             learned_guardrail = (
                 f"GUARDRAIL ({incident.environment.service} {incident.environment.version}): "
@@ -490,10 +541,13 @@ class HindsightMemoryManager:
                         title=inc.title,
                         similarity_score=score,
                         verified_status=inc.verified_status,
+                        outcome=inc.outcome,
                         environment=inc.environment.model_dump(),
                         root_cause=inc.root_cause,
+                        resolution=inc.resolution or inc.fix_that_worked,
                         fix_that_worked=inc.fix_that_worked,
                         fixes_that_failed=inc.fixes_that_failed,
+                        necessary_conditions=inc.necessary_conditions,
                         recalled_excerpt=text[:380],
                     )
                 else:

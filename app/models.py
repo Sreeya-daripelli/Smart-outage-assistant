@@ -1,8 +1,8 @@
-"""Pydantic data models for incidents, Hindsight memory records, and API payloads."""
+"""Pydantic data models for incidents, Hindsight memory records, and applicability decisions."""
 
 from datetime import datetime, timezone
 from typing import Literal, Optional, Union
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class EnvironmentInfo(BaseModel):
@@ -15,6 +15,32 @@ class EnvironmentInfo(BaseModel):
     region: str = Field(default="unknown", description="Cloud region or cluster")
     load: str = Field(default="normal", description="Traffic/CPU/queue load profile")
     config: str = Field(default="", description="Relevant config flags or settings")
+    dependencies: dict[str, str] = Field(
+        default_factory=dict,
+        description="Structured dependency versions/limits (e.g. redis_version, pgbouncer, db_max_connections)",
+    )
+
+
+class NecessaryCondition(BaseModel):
+    """Explicit condition that must hold for a historical resolution to apply safely."""
+
+    id: str
+    description: str
+    field: str
+    operator: Literal[
+        "eq",
+        "not_eq",
+        "in",
+        "lt",
+        "lte",
+        "gt",
+        "gte",
+        "contains_any",
+        "not_contains_any",
+    ]
+    expected_value: Union[str, int, float, list[str]]
+    critical: bool = True
+    evidence_command: str = ""
 
 
 class FailedFixAttempt(BaseModel):
@@ -37,12 +63,28 @@ class IncidentRecord(BaseModel):
     key_log_lines: list[str] = Field(default_factory=list)
     environment: EnvironmentInfo
     root_cause: str = ""
+    resolution: str = ""
     fix_that_worked: str = ""
     fixes_that_failed: list[FailedFixAttempt] = Field(default_factory=list)
+    necessary_conditions: list[NecessaryCondition] = Field(default_factory=list)
+    outcome: Literal["verified_success", "verified_failed", "unverified"] = "unverified"
     verified_status: Literal["verified", "unverified"] = "unverified"
     timestamp: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat()
     )
+
+    @model_validator(mode="after")
+    def _sync_legacy_fields(self) -> "IncidentRecord":
+        if self.resolution and not self.fix_that_worked:
+            self.fix_that_worked = self.resolution
+        elif self.fix_that_worked and not self.resolution:
+            self.resolution = self.fix_that_worked
+
+        if self.outcome == "unverified" and self.verified_status == "verified":
+            self.outcome = "verified_success" if self.resolution else "verified_failed"
+        elif self.outcome in {"verified_success", "verified_failed"}:
+            self.verified_status = "verified"
+        return self
 
 
 class IncidentRequest(BaseModel):
@@ -69,10 +111,13 @@ class MatchedIncidentSummary(BaseModel):
     title: str
     similarity_score: float = 0.0
     verified_status: Literal["verified", "unverified"] = "unverified"
+    outcome: Literal["verified_success", "verified_failed", "unverified"] = "unverified"
     environment: dict = Field(default_factory=dict)
     root_cause: str = ""
+    resolution: str = ""
     fix_that_worked: str = ""
     fixes_that_failed: list[FailedFixAttempt] = Field(default_factory=list)
+    necessary_conditions: list[NecessaryCondition] = Field(default_factory=list)
     recalled_excerpt: str = ""
 
 
@@ -83,6 +128,39 @@ class ConditionCheck(BaseModel):
     incoming: str
     recalled: str
     status: Literal["match", "partial", "mismatch"]
+
+
+class ConditionEvaluation(BaseModel):
+    """Deterministic evaluation result for a single NecessaryCondition."""
+
+    condition_id: str
+    description: str
+    field: str
+    operator: str
+    expected_value: Union[str, int, float, list[str]]
+    actual_value: Optional[str] = None
+    status: Literal["match", "changed", "conflict", "unknown"]
+    critical: bool = True
+    detail: str = ""
+    evidence_command: str = ""
+
+
+class ApplicabilityAssessment(BaseModel):
+    """Output of the deterministic historical-resolution applicability engine."""
+
+    verdict: Literal[
+        "applicable",
+        "conditionally_applicable",
+        "not_applicable",
+        "insufficient_evidence",
+    ]
+    verdict_reason: str
+    selected_incident_id: Optional[str] = None
+    selected_incident_outcome: Optional[str] = None
+    condition_evaluations: list[ConditionEvaluation] = Field(default_factory=list)
+    contradictions: list[str] = Field(default_factory=list)
+    evidence_gaps: list[str] = Field(default_factory=list)
+    blocked_fixes: list[str] = Field(default_factory=list)
 
 
 class IncidentResponse(BaseModel):
@@ -102,6 +180,7 @@ class IncidentResponse(BaseModel):
     reasoning: str
     differences_in_conditions: list[str] = Field(default_factory=list)
     condition_matrix: list[ConditionCheck] = Field(default_factory=list)
+    applicability: Optional[ApplicabilityAssessment] = None
     naive_rag_trap: Optional[str] = None
     confidence: float = Field(ge=0.0, le=1.0)
     matched_incidents: list[MatchedIncidentSummary] = Field(default_factory=list)

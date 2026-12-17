@@ -12,10 +12,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.applicability import evaluate_incident
 from app.config import settings
 from app.hindsight_memory import HindsightError, hindsight_memory
 from app.llm_reasoner import LLMServiceError, groq_reasoner
 from app.models import (
+    ApplicabilityAssessment,
     FeedbackRequest,
     FeedbackResponse,
     IncidentRecord,
@@ -99,6 +101,43 @@ async def health_check():
     }
 
 
+def _map_assessment_to_response_fields(
+    assessment: ApplicabilityAssessment,
+    matched_incidents: list,
+    reasoning_result: dict,
+) -> dict:
+    """Apply deterministic applicability verdict over legacy response fields when feature flag is enabled."""
+    verdict_map = {
+        "applicable": ("yes", "verified_match", 0.95),
+        "conditionally_applicable": ("partly", "partly_applicable", 0.65),
+        "not_applicable": ("no", "condition_mismatch_trap", 0.9),
+        "insufficient_evidence": ("no", "no_memory", 0.35),
+    }
+    applies, category, conf = verdict_map[assessment.verdict]
+    if assessment.verdict == "insufficient_evidence" and matched_incidents:
+        if all(m.verified_status == "unverified" for m in matched_incidents):
+            category = "unverified_caution"
+            applies = "partly"
+            conf = 0.45
+
+    selected = next(
+        (m for m in matched_incidents if m.incident_id == assessment.selected_incident_id),
+        None,
+    )
+    recommended_fix = (
+        (selected.resolution or selected.fix_that_worked)
+        if selected and assessment.verdict in {"applicable", "conditionally_applicable"}
+        else reasoning_result["recommended_fix"]
+    )
+    return {
+        "applies": applies,
+        "verdict_category": category,
+        "confidence": conf,
+        "recommended_fix": recommended_fix,
+        "reasoning": assessment.verdict_reason,
+    }
+
+
 @app.post("/incident", response_model=IncidentResponse)
 async def analyze_incident(payload: IncidentRequest) -> IncidentResponse:
     """Recall similar incidents from Hindsight, reason on fix applicability, and retain the new unverified incident."""
@@ -111,12 +150,20 @@ async def analyze_incident(payload: IncidentRequest) -> IncidentResponse:
             payload
         )
 
+    assessment: ApplicabilityAssessment | None = None
+    if settings.use_applicability_engine:
+        assessment = evaluate_incident(payload, matched_incidents if payload.use_memory else [])
+
     reasoning_result = await groq_reasoner.reason(
         request=payload,
         matched_incidents=matched_incidents,
         hindsight_reflection=reflection_text,
         use_memory=payload.use_memory,
     )
+
+    if assessment is not None:
+        overrides = _map_assessment_to_response_fields(assessment, matched_incidents, reasoning_result)
+        reasoning_result.update(overrides)
 
     incident_id = f"INC-{uuid.uuid4().hex[:6].upper()}"
     new_record = IncidentRecord(
@@ -144,6 +191,7 @@ async def analyze_incident(payload: IncidentRequest) -> IncidentResponse:
         reasoning=reasoning_result["reasoning"],
         differences_in_conditions=reasoning_result["differences_in_conditions"],
         condition_matrix=reasoning_result.get("condition_matrix", []),
+        applicability=assessment,
         naive_rag_trap=reasoning_result.get("naive_rag_trap"),
         confidence=reasoning_result["confidence"],
         matched_incidents=matched_incidents,

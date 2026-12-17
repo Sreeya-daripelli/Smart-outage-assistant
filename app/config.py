@@ -22,6 +22,10 @@ class Settings:
         self.groq_api_key: str = os.getenv("GROQ_API_KEY", "").strip()
         self.primary_model: str = "openai/gpt-oss-120b"
         self.fallback_model: str = "qwen/qwen3-32b"
+        self.use_applicability_engine: bool = (
+            os.getenv("USE_APPLICABILITY_ENGINE", "false").strip().lower()
+            in {"1", "true", "yes", "on"}
+        )
         self.store_path: Path = BASE_DIR / "data" / "incidents_store.json"
 
     def validate(self) -> None:
