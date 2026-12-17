@@ -163,7 +163,11 @@ def _finalize_verdict(
         result["naive_rag_trap"] = None
         result["confidence"] = min(result["confidence"], 0.55)
     elif result["applies"] == "yes":
-        has_differs = any(row.get("status") == "mismatch" for row in result["condition_matrix"])
+        critical_dims = {"service", "version", "region", "config", "dependency"}
+        has_differs = any(
+            row.get("status") == "mismatch" and row.get("dimension", "").lower() in critical_dims
+            for row in result["condition_matrix"]
+        )
         if has_differs:
             result["applies"] = "partly"
             result["verdict_category"] = "partly_applicable"
@@ -172,12 +176,40 @@ def _finalize_verdict(
         else:
             result["verdict_category"] = "verified_match"
             result["naive_rag_trap"] = None
+        # Keep a Key Differences note if Load differed slightly while staying within tolerance.
+        load_row = next((r for r in result["condition_matrix"] if r.get("dimension") == "Load"), None)
+        if load_row and load_row.get("status") == "match":
+            in_load = str(load_row.get("incoming", "")).strip()
+            rec_load = str(load_row.get("recalled", "")).split(" (", 1)[0].strip()
+            if in_load.lower() != rec_load.lower():
+                note = f"Load within 20% tolerance: incoming '{in_load}' vs '{rec_load}'"
+                if not any("load" in d.lower() for d in result.get("differences_in_conditions", [])):
+                    result.setdefault("differences_in_conditions", []).append(note)
     elif result["applies"] == "partly":
         result["verdict_category"] = "partly_applicable"
     else:
         result["verdict_category"] = "condition_mismatch_trap"
 
     return result
+
+
+def _load_within_tolerance(incoming_load: str, recalled_load: str) -> bool:
+    """Return True if traffic level label matches and any rps numbers are within 20%."""
+    in_norm = incoming_load.strip().lower()
+    rec_norm = recalled_load.strip().lower()
+    in_label_m = re.match(r"^\s*([a-z]+)", in_norm)
+    rec_label_m = re.match(r"^\s*([a-z]+)", rec_norm)
+    if not in_label_m or not rec_label_m or in_label_m.group(1) != rec_label_m.group(1):
+        return False
+
+    in_rps_m = re.search(r"(\d+(?:\.\d+)?)\s*rps", in_norm)
+    rec_rps_m = re.search(r"(\d+(?:\.\d+)?)\s*rps", rec_norm)
+    if in_rps_m and rec_rps_m:
+        a = float(in_rps_m.group(1))
+        b = float(rec_rps_m.group(1))
+        denom = max(a, b)
+        return denom == 0 or (abs(a - b) / denom) <= 0.20
+    return not in_rps_m and not rec_rps_m
 
 
 def build_condition_matrix(
@@ -203,6 +235,8 @@ def build_condition_matrix(
         in_norm = incoming_val.strip().lower()
         rec_norm = recalled_val.strip().lower()
         if in_norm == rec_norm:
+            status = "match"
+        elif dim == "Load" and _load_within_tolerance(incoming_val, recalled_val):
             status = "match"
         elif in_norm and rec_norm and (in_norm in rec_norm or rec_norm in in_norm):
             status = "partial"
