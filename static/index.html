@@ -218,15 +218,22 @@
           <div class="action-card">
             <div class="section-label">WHAT TO DO (3 STEPS)</div>
             <ol id="recommended-steps-list" class="steps-list"></ol>
+            <p class="approval-note">Recommendation only — requires engineer approval before any action</p>
           </div>
 
           <div class="info-card">
-            <div class="section-label">WHY</div>
+            <div class="section-head-row">
+              <div class="section-label">WHY</div>
+              <span class="provenance-badge badge-ai">AI EXPLANATION</span>
+            </div>
             <p id="reasoning-text" class="body-text"></p>
           </div>
 
           <div id="condition-matrix-wrap" class="info-card hidden">
-            <div class="section-label">SIDE-BY-SIDE CONDITION CHECK</div>
+            <div class="section-head-row">
+              <div class="section-label">SIDE-BY-SIDE CONDITION CHECK</div>
+              <span class="provenance-badge badge-hindsight">STORED IN HINDSIGHT</span>
+            </div>
             <div class="matrix-wrap">
               <table class="matrix-table">
                 <thead>
@@ -240,6 +247,11 @@
                 <tbody id="condition-matrix-body"></tbody>
               </table>
             </div>
+          </div>
+
+          <div id="evidence-verify-box" class="info-card hidden">
+            <div class="section-label">EVIDENCE TO VERIFY BEFORE APPLYING</div>
+            <ul id="evidence-verify-list" class="diff-list"></ul>
           </div>
 
           <div class="info-card">

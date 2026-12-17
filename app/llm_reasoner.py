@@ -163,8 +163,15 @@ def _finalize_verdict(
         result["naive_rag_trap"] = None
         result["confidence"] = min(result["confidence"], 0.55)
     elif result["applies"] == "yes":
-        result["verdict_category"] = "verified_match"
-        result["naive_rag_trap"] = None
+        has_differs = any(row.get("status") == "mismatch" for row in result["condition_matrix"])
+        if has_differs:
+            result["applies"] = "partly"
+            result["verdict_category"] = "partly_applicable"
+            result["confidence"] = round(max(0.0, result["confidence"] - 0.12), 2)
+            result["naive_rag_trap"] = None
+        else:
+            result["verdict_category"] = "verified_match"
+            result["naive_rag_trap"] = None
     elif result["applies"] == "partly":
         result["verdict_category"] = "partly_applicable"
     else:

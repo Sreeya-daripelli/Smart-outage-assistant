@@ -789,6 +789,50 @@ textarea:focus {
   margin-bottom: 5px;
 }
 
+.approval-note {
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px dashed #f0bcb0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.section-head-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.section-head-row .section-label {
+  margin-bottom: 0;
+}
+
+.provenance-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.badge-hindsight {
+  background: var(--success-soft);
+  color: var(--success);
+  border: 1px solid #86efac;
+}
+
+.badge-ai {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid #f5b6b8;
+}
+
 .confirm-check {
   display: flex;
   align-items: center;

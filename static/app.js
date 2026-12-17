@@ -49,8 +49,8 @@ const VERDICT_UI = {
   },
   partly_applicable: {
     cls: "verdict-banner-partly",
-    chip: "PARTLY",
-    headline: "Partly — Adapt Fix Before Applying",
+    chip: "CONDITIONAL",
+    headline: "Conditionally Applies — verify differences first",
   },
   unverified_caution: {
     cls: "verdict-banner-caution",
@@ -319,9 +319,13 @@ function renderRecommendation(data, compareOffData = null) {
 
   const matrixWrap = el("condition-matrix-wrap");
   const matrixBody = el("condition-matrix-body");
+  const evidenceBox = el("evidence-verify-box");
+  const evidenceList = el("evidence-verify-list");
   matrixBody.innerHTML = "";
+  evidenceList.innerHTML = "";
   const matrixRows = data.condition_matrix || [];
   if (matrixRows.length) {
+    const differsRows = [];
     for (const row of matrixRows) {
       const label = row.status === "match" ? "MATCH" : row.status === "partial" ? "PARTIAL" : "DIFFERS";
       const tr = document.createElement("tr");
@@ -332,10 +336,25 @@ function renderRecommendation(data, compareOffData = null) {
         <td><span class="matrix-badge matrix-${escapeHtml(row.status)}">${label}</span></td>
       `;
       matrixBody.appendChild(tr);
+      if (row.status === "mismatch") {
+        differsRows.push(row);
+      }
     }
     matrixWrap.classList.remove("hidden");
+
+    if (differsRows.length) {
+      for (const row of differsRows) {
+        const li = document.createElement("li");
+        li.textContent = `Verify ${row.dimension}: confirm current '${row.incoming}' is compatible with '${row.recalled}' before applying.`;
+        evidenceList.appendChild(li);
+      }
+      evidenceBox.classList.remove("hidden");
+    } else {
+      evidenceBox.classList.add("hidden");
+    }
   } else {
     matrixWrap.classList.add("hidden");
+    evidenceBox.classList.add("hidden");
   }
 
   const reflectBox = el("reflection-box");
