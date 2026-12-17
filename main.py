@@ -1,0 +1,200 @@
+"""FastAPI entrypoint for the AI Incident Memory Agent."""
+
+import logging
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.config import settings
+from app.hindsight_memory import HindsightError, hindsight_memory
+from app.llm_reasoner import LLMServiceError, groq_reasoner
+from app.models import (
+    FeedbackRequest,
+    FeedbackResponse,
+    IncidentRecord,
+    IncidentRequest,
+    IncidentResponse,
+)
+from app.store import incident_store
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Validate configuration and ensure the Hindsight bank exists on startup."""
+    settings.validate()
+    try:
+        await hindsight_memory.ensure_bank()
+    except HindsightError as exc:
+        logger.warning("Startup Hindsight bank check warning: %s", exc.message)
+    yield
+    await hindsight_memory.close()
+    await groq_reasoner.close()
+
+
+app = FastAPI(
+    title="AI Incident Memory Agent",
+    description="SRE Incident Memory Agent with Fix Applicability Reasoning powered by Hindsight and Groq.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.exception_handler(HindsightError)
+async def hindsight_exception_handler(_request: Request, exc: HindsightError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+
+@app.exception_handler(LLMServiceError)
+async def llm_exception_handler(_request: Request, exc: LLMServiceError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+
+@app.get("/", include_in_schema=False)
+async def serve_ui():
+    """Serve the single-page SRE console UI."""
+    index_path = STATIC_DIR / "index.html"
+    if not index_path.exists():
+        return JSONResponse({"status": "ok", "message": "UI not found; API is running."})
+    return FileResponse(index_path)
+
+
+@app.get("/health")
+async def health_check():
+    """Basic readiness endpoint."""
+    incidents = await incident_store.list_all()
+    return {
+        "status": "ok",
+        "bank_id": settings.hindsight_bank_id,
+        "stored_incidents": len(incidents),
+    }
+
+
+@app.post("/incident", response_model=IncidentResponse)
+async def analyze_incident(payload: IncidentRequest) -> IncidentResponse:
+    """Recall similar incidents from Hindsight, reason on fix applicability, and retain the new unverified incident."""
+    settings.validate()
+    matched_incidents = []
+    reflection_text = None
+
+    if payload.use_memory:
+        matched_incidents, reflection_text = await hindsight_memory.recall_similar_incidents(
+            payload
+        )
+
+    reasoning_result = await groq_reasoner.reason(
+        request=payload,
+        matched_incidents=matched_incidents,
+        hindsight_reflection=reflection_text,
+        use_memory=payload.use_memory,
+    )
+
+    incident_id = f"INC-{uuid.uuid4().hex[:6].upper()}"
+    new_record = IncidentRecord(
+        id=incident_id,
+        title=payload.title,
+        symptoms=payload.symptoms,
+        key_log_lines=payload.logs,
+        environment=payload.environment,
+        root_cause="Pending engineer verification",
+        fix_that_worked="",
+        fixes_that_failed=[],
+        verified_status="unverified",
+        timestamp=datetime.now(timezone.utc).isoformat(),
+    )
+
+    # Persist new incident as unverified in Hindsight so engineer feedback can verify it later.
+    await hindsight_memory.retain_incident(new_record)
+
+    return IncidentResponse(
+        incident_id=incident_id,
+        recommended_fix=reasoning_result["recommended_fix"],
+        applies=reasoning_result["applies"],
+        reasoning=reasoning_result["reasoning"],
+        differences_in_conditions=reasoning_result["differences_in_conditions"],
+        confidence=reasoning_result["confidence"],
+        matched_incidents=matched_incidents,
+        used_memory=payload.use_memory,
+        hindsight_reflection=reflection_text,
+        model_used=reasoning_result["model_used"],
+        warning=reasoning_result.get("warning"),
+    )
+
+
+@app.post("/feedback", response_model=FeedbackResponse)
+async def submit_feedback(payload: FeedbackRequest) -> FeedbackResponse:
+    """Record human-verified fix outcome ('worked' or 'failed') back into Hindsight."""
+    settings.validate()
+    incident = await incident_store.get(payload.incident_id)
+    if incident is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Incident '{payload.incident_id}' not found. Run POST /incident or check GET /incidents.",
+        )
+
+    updated = await hindsight_memory.retain_feedback(
+        incident=incident,
+        fix_applied=payload.fix_applied,
+        outcome=payload.outcome,
+        notes=payload.notes,
+    )
+
+    return FeedbackResponse(
+        status="recorded",
+        incident_id=updated.id,
+        verified_status=updated.verified_status,
+        outcome=payload.outcome,
+        hindsight_retained=True,
+        message=(
+            f"Feedback recorded in Hindsight for {updated.id}: fix marked '{payload.outcome}' "
+            f"and status updated to '{updated.verified_status}'."
+        ),
+    )
+
+
+@app.get("/incidents")
+async def list_incidents():
+    """List all stored incidents from the synchronized ledger."""
+    incidents = await incident_store.list_all()
+    return {
+        "bank_id": settings.hindsight_bank_id,
+        "count": len(incidents),
+        "incidents": [inc.model_dump() for inc in incidents],
+    }
+
+
+@app.post("/reset-memory")
+async def reset_memory():
+    """Clear the Hindsight demo bank and local incident ledger for empty-memory demos."""
+    settings.validate()
+    await hindsight_memory.reset_memory()
+    return {
+        "status": "reset",
+        "bank_id": settings.hindsight_bank_id,
+        "count": 0,
+        "message": "Hindsight memory bank and local incident ledger cleared.",
+    }
