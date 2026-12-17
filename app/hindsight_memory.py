@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from typing import Optional
 
 import aiohttp
@@ -10,6 +11,7 @@ from hindsight_client import Hindsight
 
 from app.config import settings
 from app.models import (
+    EnvironmentInfo,
     FailedFixAttempt,
     IncidentRecord,
     IncidentRequest,
@@ -117,6 +119,113 @@ def format_incident_for_hindsight(incident: IncidentRecord) -> str:
         f"Root Cause: {incident.root_cause or 'under investigation'}\n"
         f"Fix That Worked: {incident.fix_that_worked or 'none verified yet'}\n"
         f"Fixes That Failed:\n{failed_block}\n"
+    )
+
+
+def parse_incident_from_hindsight(
+    doc_id: str, original_text: str, metadata: Optional[dict] = None
+) -> Optional[IncidentRecord]:
+    """Reconstruct an IncidentRecord from the structured document retained in Hindsight Cloud."""
+    if not original_text or "-feedback-" in doc_id or "-guardrail-" in doc_id:
+        return None
+
+    lines = original_text.splitlines()
+    title = ""
+    verified_status = "unverified"
+    timestamp = ""
+    service = ""
+    version = "unknown"
+    region = "unknown"
+    load = "normal"
+    config = ""
+    symptoms = ""
+    root_cause = ""
+    fix_that_worked = ""
+    key_log_lines: list[str] = []
+    fixes_that_failed: list[FailedFixAttempt] = []
+    section = ""
+
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("Title:"):
+            title = line[len("Title:") :].strip()
+            section = ""
+        elif line.startswith("Verified Status:"):
+            verified_status = "verified" if "verified" in line.split()[2:3] or line[len("Verified Status:") :].strip().startswith("verified") else "unverified"
+            section = ""
+        elif line.startswith("Timestamp:"):
+            timestamp = line[len("Timestamp:") :].strip()
+            section = ""
+        elif line == "Environment:":
+            section = "env"
+        elif line.startswith("Symptoms:"):
+            symptoms = line[len("Symptoms:") :].strip()
+            section = ""
+        elif line == "Key Log Lines:":
+            section = "logs"
+        elif line.startswith("Root Cause:"):
+            rc = line[len("Root Cause:") :].strip()
+            root_cause = "" if rc == "under investigation" else rc
+            section = ""
+        elif line.startswith("Fix That Worked:"):
+            fx = line[len("Fix That Worked:") :].strip()
+            fix_that_worked = "" if fx == "none verified yet" else fx
+            section = ""
+        elif line == "Fixes That Failed:":
+            section = "failed"
+        elif section == "env" and line.startswith("- "):
+            item = line[2:]
+            if item.startswith("Service:"):
+                service = item[len("Service:") :].strip()
+            elif item.startswith("Version:"):
+                version = item[len("Version:") :].strip()
+            elif item.startswith("Region:"):
+                region = item[len("Region:") :].strip()
+            elif item.startswith("Load:"):
+                load = item[len("Load:") :].strip()
+            elif item.startswith("Config:"):
+                cfg = item[len("Config:") :].strip()
+                config = "" if cfg == "default" else cfg
+        elif section == "logs" and line.startswith("- "):
+            log_line = line[2:].strip()
+            if log_line != "(none)":
+                key_log_lines.append(log_line)
+        elif section == "failed" and line.startswith("- FAILED FIX:"):
+            match = re.match(
+                r"^- FAILED FIX:\s*(.*?)\s*\|\s*WHY FAILED:\s*(.*?)\s*\|\s*CONDITIONS:\s*(.*)$",
+                line,
+            )
+            if match:
+                fixes_that_failed.append(
+                    FailedFixAttempt(
+                        fix=match.group(1).strip(),
+                        why_failed=match.group(2).strip(),
+                        conditions=match.group(3).strip(),
+                    )
+                )
+
+    meta = metadata or {}
+    service = service or str(meta.get("service", "")).strip()
+    if not service or not title:
+        return None
+
+    return IncidentRecord(
+        id=doc_id,
+        title=title,
+        symptoms=symptoms or title,
+        key_log_lines=key_log_lines,
+        environment=EnvironmentInfo(
+            service=service,
+            version=version or str(meta.get("version", "unknown")),
+            region=region or str(meta.get("region", "unknown")),
+            load=load or str(meta.get("load", "normal")),
+            config=config,
+        ),
+        root_cause=root_cause,
+        fix_that_worked=fix_that_worked,
+        fixes_that_failed=fixes_that_failed,
+        verified_status="verified" if verified_status == "verified" else "unverified",
+        timestamp=timestamp or str(meta.get("timestamp", "")),
     )
 
 
@@ -452,6 +561,55 @@ class HindsightMemoryManager:
 
         await incident_store.clear()
         await self.ensure_bank()
+
+    async def sync_from_hindsight(self) -> int:
+        """Hydrate local incident store directly from Hindsight Cloud documents (e.g. on ephemeral hosts)."""
+        try:
+            docs_resp = await self.client.alist_documents(
+                bank_id=settings.hindsight_bank_id, limit=100
+            )
+        except hs_exc.NotFoundException:
+            return 0
+        except Exception as exc:
+            logger.warning("Could not list Hindsight documents for sync: %s", exc)
+            return 0
+
+        items = getattr(docs_resp, "items", None) or []
+        incident_items = [
+            item
+            for item in items
+            if getattr(item, "id", "")
+            and "-feedback-" not in item.id
+            and "-guardrail-" not in item.id
+        ]
+        if not incident_items:
+            return 0
+
+        sem = asyncio.Semaphore(5)
+
+        async def _fetch_one(item) -> Optional[IncidentRecord]:
+            async with sem:
+                try:
+                    doc = await self.client.documents.get_document(
+                        bank_id=settings.hindsight_bank_id,
+                        document_id=item.id,
+                    )
+                    return parse_incident_from_hindsight(
+                        doc_id=item.id,
+                        original_text=getattr(doc, "original_text", "") or "",
+                        metadata=getattr(item, "document_metadata", None),
+                    )
+                except Exception as exc:
+                    logger.warning("Failed syncing Hindsight document %s: %s", item.id, exc)
+                    return None
+
+        parsed_records = await asyncio.gather(*(_fetch_one(it) for it in incident_items))
+        synced = 0
+        for rec in parsed_records:
+            if rec is not None:
+                await incident_store.upsert(rec)
+                synced += 1
+        return synced
 
 
 hindsight_memory = HindsightMemoryManager()

@@ -438,6 +438,26 @@ async function handleResetMemory() {
   }
 }
 
+async function handleSeedDemo() {
+  hideAlert();
+  el("seed-btn").disabled = true;
+  el("seed-btn").textContent = "Loading 12 cases...";
+  try {
+    const res = await fetch("/seed", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || "Failed to load demo incidents.");
+    }
+    showAlert(data.message, "info");
+    await fetchIncidents();
+  } catch (err) {
+    showAlert(err.message, "error");
+  } finally {
+    el("seed-btn").disabled = false;
+    el("seed-btn").textContent = "Load 12 Demo Cases";
+  }
+}
+
 function toggleLedgerPanel(forceOpen = null) {
   const panel = el("ledger-panel");
   const btn = el("toggle-ledger-btn");
@@ -467,6 +487,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   el("worked-btn").addEventListener("click", () => submitFeedback("worked"));
   el("failed-btn").addEventListener("click", () => submitFeedback("failed"));
+  el("seed-btn").addEventListener("click", handleSeedDemo);
   el("refresh-btn").addEventListener("click", fetchIncidents);
   el("reset-btn").addEventListener("click", handleResetMemory);
   el("toggle-ledger-btn").addEventListener("click", () => toggleLedgerPanel());

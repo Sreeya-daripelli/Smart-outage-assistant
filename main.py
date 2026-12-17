@@ -1,5 +1,6 @@
 """FastAPI entrypoint for the AI Incident Memory Agent."""
 
+import asyncio
 import logging
 import uuid
 from contextlib import asynccontextmanager
@@ -34,10 +35,14 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Validate configuration and ensure the Hindsight bank exists on startup."""
+    """Validate configuration, ensure the Hindsight bank exists, and hydrate from Hindsight if local cache is empty."""
     settings.validate()
     try:
         await hindsight_memory.ensure_bank()
+        existing = await incident_store.list_all()
+        if not existing:
+            synced = await hindsight_memory.sync_from_hindsight()
+            logger.info("Hydrated %d incidents from Hindsight Cloud on startup.", synced)
     except HindsightError as exc:
         logger.warning("Startup Hindsight bank check warning: %s", exc.message)
     yield
@@ -207,4 +212,27 @@ async def reset_memory():
         "bank_id": settings.hindsight_bank_id,
         "count": 0,
         "message": "Hindsight memory bank and local incident ledger cleared.",
+    }
+
+
+@app.post("/seed")
+async def seed_demo_data():
+    """Seed the 12 realistic demo incidents into Hindsight Cloud (convenient for cloud deploys without shell access)."""
+    settings.validate()
+    from scripts.seed import SEED_INCIDENTS
+
+    await hindsight_memory.ensure_bank()
+    sem = asyncio.Semaphore(4)
+
+    async def _seed_one(incident: IncidentRecord) -> None:
+        async with sem:
+            await hindsight_memory.retain_incident(incident)
+
+    await asyncio.gather(*(_seed_one(inc) for inc in SEED_INCIDENTS))
+    incidents = await incident_store.list_all()
+    return {
+        "status": "seeded",
+        "bank_id": settings.hindsight_bank_id,
+        "count": len(incidents),
+        "message": f"Seeded {len(SEED_INCIDENTS)} verified incidents into Hindsight Cloud.",
     }
