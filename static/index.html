@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Incident Memory — AI Outage Assistant</title>
+  <title>Incident Memory — On-Call SRE Assistant</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -11,17 +11,17 @@
     <div class="topbar-inner">
       <div class="brand">
         <span class="brand-pill">Incident Memory</span>
-        <span class="brand-tag">Smart Outage Assistant</span>
+        <span class="brand-tag">On-Call SRE Assistant</span>
       </div>
       <nav class="topnav">
         <a href="#scenarios" class="nav-link">Examples</a>
-        <a href="#triage" class="nav-link">Check Issue</a>
+        <a href="#triage" class="nav-link">Triage</a>
         <button id="toggle-ledger-nav" type="button" class="nav-link nav-btn">
-          Saved Memory (<span id="nav-ledger-count">0</span>)
+          Saved Memory (<span id="nav-ledger-count"></span>)
         </button>
       </nav>
       <div class="topbar-actions">
-        <span id="bank-badge" class="status-pill">Memory: ready</span>
+        <span id="bank-badge" class="status-pill">Loading Hindsight...</span>
         <button id="reset-btn" class="btn btn-danger-outline" type="button">Reset Memory</button>
       </div>
     </div>
@@ -34,18 +34,18 @@
     <section id="scenarios" class="hero-section">
       <div class="hero-top">
         <div class="hero-copy">
-          <p class="eyebrow">AI AGENTS THAT LEARN USING HINDSIGHT</p>
+          <p class="eyebrow">FOR ON-CALL SRE &amp; DEVOPS TEAMS · POWERED BY HINDSIGHT</p>
           <h1>Check Past Outages.<br />Use Only Fixes That Fit.</h1>
           <p class="hero-sub">
-            When something breaks, this assistant checks Hindsight memory, compares your version and settings,
-            and warns you before repeating fixes that failed before.
+            When production breaks, this SRE assistant recalls Hindsight memory, checks your service version and
+            config flags, and blocks fixes that already failed under matching conditions.
           </p>
           <div class="hero-cta-row">
-            <a href="#triage" class="btn btn-primary btn-lg">Check an Issue</a>
+            <a href="#triage" class="btn btn-primary btn-lg">Triage an Incident</a>
             <div class="hero-steps">
               <div class="step-pill"><span>1</span> Recall</div>
               <div class="step-pill"><span>2</span> Compare</div>
-              <div class="step-pill"><span>3</span> Learn</div>
+              <div class="step-pill"><span>3</span> Verify &amp; Learn</div>
             </div>
           </div>
         </div>
@@ -69,23 +69,23 @@
 
       <div class="scenario-grid">
         <div class="scenario-card">
-          <div class="scenario-kicker">EXAMPLE 1 · EXACT MATCH</div>
-          <h3>Payment Errors (Old Setup)</h3>
-          <p>Same version and settings as a verified outage. The saved database fix applies cleanly.</p>
+          <div class="scenario-kicker">EXAMPLE 1 · VERIFIED MATCH</div>
+          <h3>Payment 5xx Surge (v2.4.1)</h3>
+          <p>Matches verified <code>INC-101</code> conditions. Recommends PgBouncer fix and warns pod restarts failed.</p>
           <button type="button" class="btn btn-accent btn-sm" data-preset="db_pool">Load Example</button>
         </div>
 
         <div class="scenario-card">
-          <div class="scenario-kicker">EXAMPLE 2 · LOOKS SIMILAR (TRAP)</div>
-          <h3>Payment Errors (New Version)</h3>
-          <p>Looks like the same payment error, but a new version has a different bug. Old fix does NOT apply.</p>
+          <div class="scenario-kicker">EXAMPLE 2 · VERSION/CONFIG TRAP</div>
+          <h3>Payment 5xx Trap (v2.7.1)</h3>
+          <p>Same 5xx symptom, different version &amp; Redis Lua timeout logs. Blocks the old DB fix.</p>
           <button type="button" class="btn btn-accent btn-sm" data-preset="looks_similar">Load Trap</button>
         </div>
 
         <div class="scenario-card">
-          <div class="scenario-kicker">EXAMPLE 3 · SETTINGS BUG</div>
-          <h3>Login Errors</h3>
-          <p>Users see login failures after a key rotation. Different root cause than an earlier cache outage.</p>
+          <div class="scenario-kicker">EXAMPLE 3 · CONFIG DRIFT</div>
+          <h3>Auth 401/500 Spike (v3.3.0)</h3>
+          <p>Key rotation JWKS cache TTL bug—distinguished from an earlier Redis Sentinel outage.</p>
           <button type="button" class="btn btn-accent btn-sm" data-preset="auth_jwks">Load Example</button>
         </div>
       </div>
@@ -93,29 +93,29 @@
 
     <!-- Main Interactive App Workspace -->
     <section id="triage" class="workspace-grid">
-      <!-- Left: Simple Input Form -->
+      <!-- Left: SRE Incident Input -->
       <div class="card">
         <div class="card-header">
           <div>
-            <h2>1. Describe the Problem</h2>
-            <p class="card-sub">Tell the agent what broke and where it is running.</p>
+            <h2>1. Describe the Production Incident</h2>
+            <p class="card-sub">Enter symptoms, service version, and config flags.</p>
           </div>
           <label class="toggle-wrap" for="use-memory" title="Turn Hindsight memory search on or off">
             <input type="checkbox" id="use-memory" checked />
             <span class="toggle-slider"></span>
-            <span class="toggle-label">Memory: <strong id="memory-state-label">ON</strong></span>
+            <span class="toggle-label">Hindsight: <strong id="memory-state-label">ON</strong></span>
           </label>
         </div>
 
         <form id="incident-form" class="form-stack">
           <div class="field">
-            <label for="title">Short Title</label>
-            <input id="title" type="text" required placeholder="e.g. Payment requests failing during sale" />
+            <label for="title">Incident Title</label>
+            <input id="title" type="text" required placeholder="e.g. payment-service 5xx spike during promo surge" />
           </div>
 
           <div class="field-grid">
             <div class="field">
-              <label for="service">Service / App</label>
+              <label for="service">Service</label>
               <input id="service" type="text" required placeholder="payment-service" />
             </div>
             <div class="field">
@@ -127,18 +127,18 @@
               <input id="region" type="text" required placeholder="ap-south-1" />
             </div>
             <div class="field">
-              <label for="load">Traffic Level</label>
+              <label for="load">Traffic / Load</label>
               <input id="load" type="text" required placeholder="high (4500 rps)" />
             </div>
           </div>
 
           <div class="field">
-            <label for="symptoms">What Is Happening?</label>
-            <textarea id="symptoms" rows="2" required placeholder="Describe what users or monitors see..."></textarea>
+            <label for="symptoms">Symptoms</label>
+            <textarea id="symptoms" rows="2" required placeholder="Describe error rate, latency, affected endpoints..."></textarea>
           </div>
 
-          <details class="tech-inputs">
-            <summary>Optional: Config Settings &amp; Error Logs</summary>
+          <details class="tech-inputs" open>
+            <summary>Config Flags &amp; Key Error Logs</summary>
             <div class="tech-inputs-body">
               <div class="field">
                 <label for="config">Config Settings</label>
@@ -151,41 +151,60 @@
             </div>
           </details>
 
-          <button id="analyze-btn" class="btn btn-primary btn-lg" type="submit">Check Memory &amp; Get Answer</button>
+          <div class="form-actions">
+            <button id="analyze-btn" class="btn btn-primary btn-lg" type="submit">Check Memory &amp; Get Verdict</button>
+            <button id="compare-btn" class="btn btn-ghost" type="button" title="Run the same incident with Hindsight OFF vs ON to see the learning curve">
+              Compare Memory OFF vs ON
+            </button>
+          </div>
         </form>
       </div>
 
-      <!-- Right: Answer & Feedback -->
+      <!-- Right: Verdict & Learning Output -->
       <div class="card">
         <div class="card-header">
           <div>
-            <h2>2. Answer &amp; Advice</h2>
-            <p class="card-sub">Does an earlier verified fix safely solve this?</p>
+            <h2>2. Fix Applicability Verdict</h2>
+            <p class="card-sub">Clear decision before you touch production.</p>
           </div>
           <span id="incident-id-pill" class="status-pill hidden"></span>
         </div>
 
         <div id="rec-empty" class="empty-state">
-          <div class="empty-title">Ready to Check</div>
-          <p>Pick an example above or enter details on the left, then click <strong>Check Memory &amp; Get Answer</strong>.</p>
+          <div class="empty-title">Ready for SRE Triage</div>
+          <p>Pick an example above or enter details on the left, then click <strong>Check Memory &amp; Get Verdict</strong>.</p>
         </div>
 
         <div id="rec-loading" class="empty-state hidden">
           <div class="spinner"></div>
-          <div class="empty-title">Checking Past Outages...</div>
-          <p>Searching Hindsight memory and comparing version, settings, and logs.</p>
+          <div class="empty-title">Checking Hindsight Memory...</div>
+          <p>Recalling verified incidents and comparing version, config flags, and error logs.</p>
         </div>
 
         <div id="rec-content" class="rec-stack hidden">
           <div id="verdict-banner" class="verdict-banner verdict-banner-no">
             <div class="verdict-banner-top">
-              <span id="applies-badge" class="verdict-pill">NO</span>
-              <span id="verdict-headline" class="verdict-headline">No — Old Fix Does Not Apply</span>
+              <span id="applies-badge" class="verdict-pill"></span>
+              <span id="verdict-headline" class="verdict-headline"></span>
             </div>
             <div class="verdict-meta">
-              <span>Confidence: <strong id="confidence-val">0%</strong></span>
-              <span>Memory: <strong id="used-memory-val">ON</strong></span>
-              <span>Model: <strong id="model-val">-</strong></span>
+              <span>Confidence: <strong id="confidence-val"></strong></span>
+              <span>Memory: <strong id="used-memory-val"></strong></span>
+              <span>Model: <strong id="model-val"></strong></span>
+            </div>
+          </div>
+
+          <!-- Before/After Memory Comparison Panel -->
+          <div id="compare-panel" class="compare-grid hidden">
+            <div class="compare-col compare-off">
+              <div class="compare-label">WITHOUT HINDSIGHT (MEMORY OFF)</div>
+              <div id="compare-off-verdict" class="compare-verdict"></div>
+              <p id="compare-off-text" class="muted-text"></p>
+            </div>
+            <div class="compare-col compare-on">
+              <div class="compare-label">WITH HINDSIGHT (MEMORY ON)</div>
+              <div id="compare-on-verdict" class="compare-verdict"></div>
+              <p id="compare-on-text" class="muted-text"></p>
             </div>
           </div>
 
@@ -197,8 +216,8 @@
           </div>
 
           <div class="action-card">
-            <div class="section-label">WHAT TO DO</div>
-            <p id="recommended-fix-text" class="action-text"></p>
+            <div class="section-label">WHAT TO DO (3 STEPS)</div>
+            <ol id="recommended-steps-list" class="steps-list"></ol>
           </div>
 
           <div class="info-card">
@@ -230,26 +249,30 @@
 
           <div class="feedback-card">
             <div>
-              <h3>3. Did This Fix Work?</h3>
-              <p class="card-sub">Tell the agent if it worked or failed so it remembers next time.</p>
+              <h3>3. Engineer Verification (Teaches Hindsight)</h3>
+              <p class="card-sub">New incidents stay unverified until an engineer confirms the real outcome.</p>
             </div>
             <div class="field">
-              <label for="fix-applied">Fix You Tried</label>
-              <input id="fix-applied" type="text" placeholder="Enter the fix you applied..." />
+              <label for="fix-applied">Fix Actually Applied</label>
+              <input id="fix-applied" type="text" placeholder="Enter the exact fix you ran in production/staging..." />
             </div>
             <div class="field">
-              <label for="feedback-notes">Short Note (optional)</label>
-              <input id="feedback-notes" type="text" placeholder="e.g. Errors stopped within 60s" />
+              <label for="feedback-notes">Outcome Note (why it worked or failed)</label>
+              <input id="feedback-notes" type="text" placeholder="e.g. Verified in ap-south-1: 5xx dropped to 0.02% within 60s" />
             </div>
+            <label class="confirm-check" for="confirm-applied">
+              <input type="checkbox" id="confirm-applied" />
+              <span>I personally applied this fix and observed the outcome (prevents accidental verification).</span>
+            </label>
             <div class="feedback-actions">
-              <button id="worked-btn" class="btn btn-success" type="button">Yes, It Worked</button>
-              <button id="failed-btn" class="btn btn-danger" type="button">No, It Failed</button>
+              <button id="worked-btn" class="btn btn-success" type="button" disabled>Yes, It Worked</button>
+              <button id="failed-btn" class="btn btn-danger" type="button" disabled>No, It Failed</button>
             </div>
             <div id="feedback-status" class="feedback-status hidden"></div>
           </div>
 
           <details class="reflection-details">
-            <summary>View Matched Past Incidents (<span id="matched-count">0</span>)</summary>
+            <summary>View Matched Past Incidents (<span id="matched-count"></span>)</summary>
             <div class="reflection-body">
               <div id="matched-list" class="matched-stack"></div>
             </div>
@@ -267,8 +290,8 @@
     <section id="ledger" class="ledger-drawer">
       <div class="ledger-bar">
         <div>
-          <strong>Saved Past Incidents (<span id="ledger-count">0</span>)</strong>
-          <span class="card-sub"> · Stored in Hindsight memory (only engineer-verified ones are trusted)</span>
+          <strong>Saved Past Incidents (<span id="ledger-count"></span>)</strong>
+          <span class="card-sub"> · Stored in Hindsight memory (only engineer-verified incidents are trusted)</span>
         </div>
         <div class="ledger-bar-actions">
           <button id="seed-btn" class="btn btn-ghost btn-sm" type="button">Load 12 Demo Cases</button>
@@ -287,7 +310,7 @@
           <input id="memory-search" type="text" class="search-input" placeholder="Search service, title, fix..." />
         </div>
         <div id="ledger-empty" class="empty-state compact hidden">
-          <p>No matching saved incidents. Run <code>py -3.12 scripts/seed.py</code> or check an issue above.</p>
+          <p>No matching saved incidents. Click <strong>Load 12 Demo Cases</strong> above or triage an incident.</p>
         </div>
         <div id="memory-cards" class="memory-grid"></div>
       </div>

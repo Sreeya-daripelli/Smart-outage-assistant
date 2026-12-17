@@ -42,10 +42,11 @@ OUTPUT FORMAT:
 Return ONLY a single valid JSON object with these exact keys:
 {
   "applies": "yes" | "partly" | "no",
-  "recommended_fix": "string - concrete actionable fix or diagnostic next step",
+  "recommended_fix": "string - concise summary of the actionable fix or diagnostic next step",
+  "recommended_steps": ["step 1", "step 2", "step 3"],
   "reasoning": "string - clear explanation referencing verified vs unverified status, failed fixes if any, and why the past fix does or does not apply",
   "differences_in_conditions": ["string", "..."],
-  "naive_rag_trap": "string or null - ONLY when matched_incidents exist and applies is 'no' or 'partly', state in 1 sentence what a plain similarity-search RAG bot would wrongly recommend and why that would be dangerous/useless; otherwise null",
+  "naive_rag_trap": "string or null - ONLY when at least one VERIFIED incident exists in matched_incidents AND applies is 'no' or 'partly' due to version/config/root-cause mismatch, state in 1 sentence what a plain similarity-search RAG bot would wrongly recommend and why; otherwise null",
   "confidence": 0.0 to 1.0
 }
 """
@@ -91,6 +92,15 @@ def _validate_reasoning_payload(data: dict[str, Any]) -> dict[str, Any]:
     if not recommended_fix:
         recommended_fix = "Investigate live logs, recent deploys, and dependency health before applying changes."
 
+    steps_raw = data.get("recommended_steps", [])
+    if isinstance(steps_raw, list):
+        recommended_steps = [str(s).strip() for s in steps_raw if str(s).strip()][:3]
+    else:
+        recommended_steps = []
+    if not recommended_steps:
+        parts = [p.strip() for p in re.split(r";|\.\s+(?=[A-Z])", recommended_fix) if p.strip()]
+        recommended_steps = parts[:3] or [recommended_fix]
+
     reasoning = str(data.get("reasoning", "")).strip()
     if not reasoning:
         reasoning = "Insufficient structured reasoning returned; review matched incident conditions manually."
@@ -119,11 +129,48 @@ def _validate_reasoning_payload(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "applies": applies,
         "recommended_fix": recommended_fix,
+        "recommended_steps": recommended_steps,
         "reasoning": reasoning,
         "differences_in_conditions": differences,
         "naive_rag_trap": naive_rag_trap,
         "confidence": confidence,
     }
+
+
+def _finalize_verdict(
+    result: dict[str, Any],
+    request: IncidentRequest,
+    matched_incidents: list[MatchedIncidentSummary],
+    use_memory: bool,
+) -> dict[str, Any]:
+    """Enforce trust boundaries, condition matrix, and crisp verdict_category classification."""
+    verified_count = sum(1 for m in matched_incidents if m.verified_status == "verified")
+    result["condition_matrix"] = build_condition_matrix(request, matched_incidents)
+
+    if not result.get("recommended_steps"):
+        parts = [p.strip() for p in re.split(r";|\.\s+(?=[A-Z])", result["recommended_fix"]) if p.strip()]
+        result["recommended_steps"] = parts[:3] or [result["recommended_fix"]]
+
+    if not use_memory or not matched_incidents:
+        result["applies"] = "no"
+        result["verdict_category"] = "no_memory"
+        result["naive_rag_trap"] = None
+        result["confidence"] = min(result["confidence"], 0.45)
+    elif verified_count == 0:
+        # Only unverified matches exist: caution users clearly without falsely claiming a version/config trap.
+        result["applies"] = "partly" if result["applies"] == "yes" else result["applies"]
+        result["verdict_category"] = "unverified_caution"
+        result["naive_rag_trap"] = None
+        result["confidence"] = min(result["confidence"], 0.55)
+    elif result["applies"] == "yes":
+        result["verdict_category"] = "verified_match"
+        result["naive_rag_trap"] = None
+    elif result["applies"] == "partly":
+        result["verdict_category"] = "partly_applicable"
+    else:
+        result["verdict_category"] = "condition_mismatch_trap"
+
+    return result
 
 
 def build_condition_matrix(
@@ -342,18 +389,10 @@ class GroqReasoner:
                 parsed = _extract_json_object(raw_text)
                 validated = _validate_reasoning_payload(parsed)
                 validated["model_used"] = model
-                validated["condition_matrix"] = build_condition_matrix(request, matched_incidents)
                 validated["warning"] = (
                     f"Fallback model {model} used." if model != settings.primary_model else None
                 )
-                # Enforce trust boundary in code as an extra safeguard when no verified matches exist.
-                verified_count = sum(1 for m in matched_incidents if m.verified_status == "verified")
-                if (not use_memory or verified_count == 0) and validated["applies"] == "yes":
-                    validated["applies"] = "no"
-                    validated["confidence"] = min(validated["confidence"], 0.45)
-                if validated["applies"] == "yes" or not matched_incidents:
-                    validated["naive_rag_trap"] = None
-                return validated
+                return _finalize_verdict(validated, request, matched_incidents, use_memory)
             except (ValueError, json.JSONDecodeError) as exc:
                 msg = f"{model} malformed JSON: {exc}"
                 logger.warning(msg)
@@ -361,12 +400,13 @@ class GroqReasoner:
                 continue
 
         if parse_errors:
-            return _safe_deterministic_fallback(
+            fallback_res = _safe_deterministic_fallback(
                 request=request,
                 matched_incidents=matched_incidents,
                 use_memory=use_memory,
                 reason="; ".join(parse_errors[-2:]),
             )
+            return _finalize_verdict(fallback_res, request, matched_incidents, use_memory)
 
         raise LLMServiceError(
             "Groq LLM failure on both primary "

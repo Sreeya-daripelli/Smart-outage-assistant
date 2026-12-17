@@ -41,10 +41,32 @@ const PRESETS = {
   },
 };
 
-const VERDICT_HEADLINES = {
-  yes: "Yes — Verified Past Fix Applies",
-  partly: "Partly — Adapt Fix Before Applying",
-  no: "No — Old Fix Does Not Apply",
+const VERDICT_UI = {
+  verified_match: {
+    cls: "verdict-banner-yes",
+    chip: "YES",
+    headline: "Yes — Verified Fix Applies",
+  },
+  partly_applicable: {
+    cls: "verdict-banner-partly",
+    chip: "PARTLY",
+    headline: "Partly — Adapt Fix Before Applying",
+  },
+  unverified_caution: {
+    cls: "verdict-banner-caution",
+    chip: "UNVERIFIED",
+    headline: "Possible Match (Unverified) — Proceed With Caution",
+  },
+  condition_mismatch_trap: {
+    cls: "verdict-banner-no",
+    chip: "NO",
+    headline: "No — Version or Config Differs (Old Fix Unsafe)",
+  },
+  no_memory: {
+    cls: "verdict-banner-no",
+    chip: "NO",
+    headline: "No — No Verified Past Match Yet",
+  },
 };
 
 let currentIncidentId = null;
@@ -130,6 +152,22 @@ function applyPreset(key) {
   el("triage").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function buildPayload(useMemoryOverride = null) {
+  return {
+    title: el("title").value.trim(),
+    symptoms: el("symptoms").value.trim(),
+    logs: el("logs").value,
+    use_memory: useMemoryOverride !== null ? useMemoryOverride : el("use-memory").checked,
+    environment: {
+      service: el("service").value.trim(),
+      version: el("version").value.trim() || "unknown",
+      region: el("region").value.trim() || "unknown",
+      load: el("load").value.trim() || "normal",
+      config: el("config").value.trim(),
+    },
+  };
+}
+
 async function fetchIncidents() {
   try {
     const res = await fetch("/incidents");
@@ -139,8 +177,9 @@ async function fetchIncidents() {
     }
     allIncidents = data.incidents || [];
     const stats = data.stats || {};
+    const verifiedTotal = stats.verified_count ?? allIncidents.length;
     const failedTotal = stats.failed_attempts_remembered || 0;
-    el("bank-badge").textContent = `Memory: ${allIncidents.length} saved · ${failedTotal} failed blocked`;
+    el("bank-badge").textContent = `${verifiedTotal} verified · ${failedTotal} failed blocked`;
     el("ledger-count").textContent = String(allIncidents.length);
     el("nav-ledger-count").textContent = String(allIncidents.length);
     renderMemoryGrid();
@@ -207,19 +246,39 @@ function renderMemoryGrid() {
   }
 }
 
-function renderRecommendation(data) {
+function updateFeedbackButtons() {
+  const confirmed = el("confirm-applied").checked;
+  el("worked-btn").disabled = !confirmed;
+  el("failed-btn").disabled = !confirmed;
+}
+
+function renderRecommendation(data, compareOffData = null) {
   currentIncidentId = data.incident_id;
   el("incident-id-pill").textContent = data.incident_id;
   el("incident-id-pill").classList.remove("hidden");
 
+  const category = data.verdict_category || (data.applies === "yes" ? "verified_match" : "no_memory");
+  const uiSpec = VERDICT_UI[category] || VERDICT_UI.no_memory;
+
   const banner = el("verdict-banner");
-  banner.className = `verdict-banner verdict-banner-${data.applies}`;
-  el("applies-badge").textContent = data.applies.toUpperCase();
-  el("verdict-headline").textContent = VERDICT_HEADLINES[data.applies] || "Verdict";
+  banner.className = `verdict-banner ${uiSpec.cls}`;
+  el("applies-badge").textContent = uiSpec.chip;
+  el("verdict-headline").textContent = uiSpec.headline;
 
   el("confidence-val").textContent = `${Math.round((data.confidence || 0) * 100)}%`;
   el("used-memory-val").textContent = data.used_memory ? "ON" : "OFF";
   el("model-val").textContent = data.model_used || "-";
+
+  const comparePanel = el("compare-panel");
+  if (compareOffData) {
+    el("compare-off-verdict").textContent = `${compareOffData.applies.toUpperCase()} · ${Math.round((compareOffData.confidence || 0) * 100)}% confidence`;
+    el("compare-off-text").textContent = compareOffData.recommended_fix;
+    el("compare-on-verdict").textContent = `${uiSpec.chip} · ${Math.round((data.confidence || 0) * 100)}% confidence`;
+    el("compare-on-text").textContent = data.recommended_fix;
+    comparePanel.classList.remove("hidden");
+  } else {
+    comparePanel.classList.add("hidden");
+  }
 
   const warnBox = el("rec-warning");
   if (data.warning) {
@@ -230,17 +289,32 @@ function renderRecommendation(data) {
   }
 
   const trapBox = el("trap-avoided-box");
-  if (data.naive_rag_trap) {
+  if (data.naive_rag_trap && (category === "condition_mismatch_trap" || category === "partly_applicable")) {
     el("trap-avoided-text").textContent = data.naive_rag_trap;
     trapBox.classList.remove("hidden");
   } else {
     trapBox.classList.add("hidden");
   }
 
-  el("recommended-fix-text").textContent = data.recommended_fix;
+  // Render 3 scannable numbered steps
+  const stepsList = el("recommended-steps-list");
+  stepsList.innerHTML = "";
+  const steps = (data.recommended_steps && data.recommended_steps.length)
+    ? data.recommended_steps
+    : [data.recommended_fix];
+  for (const step of steps) {
+    const li = document.createElement("li");
+    li.textContent = step;
+    stepsList.appendChild(li);
+  }
+
   el("reasoning-text").textContent = data.reasoning;
-  el("fix-applied").value = data.recommended_fix || "";
+
+  // Prefill Fix Applied only for a verified match; otherwise keep blank so engineers enter what they actually ran.
+  el("fix-applied").value = category === "verified_match" ? (data.recommended_fix || "") : "";
   el("feedback-notes").value = "";
+  el("confirm-applied").checked = false;
+  updateFeedbackButtons();
   el("feedback-status").classList.add("hidden");
 
   const matrixWrap = el("condition-matrix-wrap");
@@ -340,29 +414,16 @@ async function handleAnalyze(event) {
   hideAlert();
 
   el("analyze-btn").disabled = true;
+  el("compare-btn").disabled = true;
   el("rec-empty").classList.add("hidden");
   el("rec-content").classList.add("hidden");
   el("rec-loading").classList.remove("hidden");
-
-  const payload = {
-    title: el("title").value.trim(),
-    symptoms: el("symptoms").value.trim(),
-    logs: el("logs").value,
-    use_memory: el("use-memory").checked,
-    environment: {
-      service: el("service").value.trim(),
-      version: el("version").value.trim() || "unknown",
-      region: el("region").value.trim() || "unknown",
-      load: el("load").value.trim() || "normal",
-      config: el("config").value.trim(),
-    },
-  };
 
   try {
     const res = await fetch("/incident", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(buildPayload()),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -376,11 +437,60 @@ async function handleAnalyze(event) {
     showAlert(err.message, "error");
   } finally {
     el("analyze-btn").disabled = false;
+    el("compare-btn").disabled = false;
+  }
+}
+
+async function handleCompareMemory() {
+  if (!el("title").value.trim() || !el("service").value.trim() || !el("symptoms").value.trim()) {
+    showAlert("Fill in title, service, and symptoms first.", "error");
+    return;
+  }
+  hideAlert();
+  el("analyze-btn").disabled = true;
+  el("compare-btn").disabled = true;
+  el("rec-empty").classList.add("hidden");
+  el("rec-content").classList.add("hidden");
+  el("rec-loading").classList.remove("hidden");
+
+  try {
+    const [offRes, onRes] = await Promise.all([
+      fetch("/incident", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildPayload(false)),
+      }),
+      fetch("/incident", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildPayload(true)),
+      }),
+    ]);
+    const offData = await offRes.json();
+    const onData = await onRes.json();
+    if (!offRes.ok) throw new Error(offData.detail || "Memory OFF run failed.");
+    if (!onRes.ok) throw new Error(onData.detail || "Memory ON run failed.");
+
+    el("use-memory").checked = true;
+    el("memory-state-label").textContent = "ON";
+    renderRecommendation(onData, offData);
+    await fetchIncidents();
+  } catch (err) {
+    el("rec-loading").classList.add("hidden");
+    el("rec-empty").classList.remove("hidden");
+    showAlert(err.message, "error");
+  } finally {
+    el("analyze-btn").disabled = false;
+    el("compare-btn").disabled = false;
   }
 }
 
 async function submitFeedback(outcome) {
   if (!currentIncidentId) return;
+  if (!el("confirm-applied").checked) {
+    showAlert("Confirm that you personally applied this fix before submitting.", "error");
+    return;
+  }
   const fixApplied = el("fix-applied").value.trim();
   if (!fixApplied) {
     showAlert("Enter the fix applied before submitting feedback.", "error");
@@ -415,8 +525,7 @@ async function submitFeedback(outcome) {
   } catch (err) {
     showAlert(err.message, "error");
   } finally {
-    el("worked-btn").disabled = false;
-    el("failed-btn").disabled = false;
+    updateFeedbackButtons();
   }
 }
 
@@ -479,12 +588,14 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   el("incident-form").addEventListener("submit", handleAnalyze);
+  el("compare-btn").addEventListener("click", handleCompareMemory);
   el("incident-form").addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       el("incident-form").requestSubmit();
     }
   });
 
+  el("confirm-applied").addEventListener("change", updateFeedbackButtons);
   el("worked-btn").addEventListener("click", () => submitFeedback("worked"));
   el("failed-btn").addEventListener("click", () => submitFeedback("failed"));
   el("seed-btn").addEventListener("click", handleSeedDemo);

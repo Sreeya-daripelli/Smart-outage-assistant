@@ -138,7 +138,9 @@ async def analyze_incident(payload: IncidentRequest) -> IncidentResponse:
     return IncidentResponse(
         incident_id=incident_id,
         recommended_fix=reasoning_result["recommended_fix"],
+        recommended_steps=reasoning_result.get("recommended_steps", []),
         applies=reasoning_result["applies"],
+        verdict_category=reasoning_result.get("verdict_category", "no_memory"),
         reasoning=reasoning_result["reasoning"],
         differences_in_conditions=reasoning_result["differences_in_conditions"],
         condition_matrix=reasoning_result.get("condition_matrix", []),

@@ -90,7 +90,15 @@ class IncidentResponse(BaseModel):
 
     incident_id: str
     recommended_fix: str
+    recommended_steps: list[str] = Field(default_factory=list)
     applies: Literal["yes", "partly", "no"]
+    verdict_category: Literal[
+        "verified_match",
+        "partly_applicable",
+        "unverified_caution",
+        "condition_mismatch_trap",
+        "no_memory",
+    ] = "no_memory"
     reasoning: str
     differences_in_conditions: list[str] = Field(default_factory=list)
     condition_matrix: list[ConditionCheck] = Field(default_factory=list)
