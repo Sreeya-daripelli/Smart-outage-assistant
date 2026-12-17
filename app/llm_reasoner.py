@@ -45,6 +45,7 @@ Return ONLY a single valid JSON object with these exact keys:
   "recommended_fix": "string - concrete actionable fix or diagnostic next step",
   "reasoning": "string - clear explanation referencing verified vs unverified status, failed fixes if any, and why the past fix does or does not apply",
   "differences_in_conditions": ["string", "..."],
+  "naive_rag_trap": "string or null - ONLY when matched_incidents exist and applies is 'no' or 'partly', state in 1 sentence what a plain similarity-search RAG bot would wrongly recommend and why that would be dangerous/useless; otherwise null",
   "confidence": 0.0 to 1.0
 }
 """
@@ -102,6 +103,13 @@ def _validate_reasoning_payload(data: dict[str, Any]) -> dict[str, Any]:
     else:
         differences = []
 
+    naive_rag_trap_raw = data.get("naive_rag_trap")
+    naive_rag_trap = (
+        str(naive_rag_trap_raw).strip()
+        if naive_rag_trap_raw and str(naive_rag_trap_raw).strip().lower() not in {"null", "none", "n/a"}
+        else None
+    )
+
     try:
         confidence = float(data.get("confidence", 0.4))
     except (TypeError, ValueError):
@@ -113,8 +121,48 @@ def _validate_reasoning_payload(data: dict[str, Any]) -> dict[str, Any]:
         "recommended_fix": recommended_fix,
         "reasoning": reasoning,
         "differences_in_conditions": differences,
+        "naive_rag_trap": naive_rag_trap,
         "confidence": confidence,
     }
+
+
+def build_condition_matrix(
+    request: IncidentRequest,
+    matched_incidents: list[MatchedIncidentSummary],
+) -> list[dict[str, str]]:
+    """Build an exact side-by-side comparison matrix against the top recalled incident."""
+    if not matched_incidents:
+        return []
+    top = matched_incidents[0]
+    if not top.environment:
+        return []
+
+    rows: list[dict[str, str]] = []
+    checks = [
+        ("Service", request.environment.service, str(top.environment.get("service", "-"))),
+        ("Version", request.environment.version, str(top.environment.get("version", "-"))),
+        ("Region", request.environment.region, str(top.environment.get("region", "-"))),
+        ("Load", request.environment.load, str(top.environment.get("load", "-"))),
+        ("Config", request.environment.config or "default", str(top.environment.get("config") or "default")),
+    ]
+    for dim, incoming_val, recalled_val in checks:
+        in_norm = incoming_val.strip().lower()
+        rec_norm = recalled_val.strip().lower()
+        if in_norm == rec_norm:
+            status = "match"
+        elif in_norm and rec_norm and (in_norm in rec_norm or rec_norm in in_norm):
+            status = "partial"
+        else:
+            status = "mismatch"
+        rows.append(
+            {
+                "dimension": dim,
+                "incoming": incoming_val,
+                "recalled": f"{recalled_val} ({top.incident_id})",
+                "status": status,
+            }
+        )
+    return rows
 
 
 def _build_user_prompt(
@@ -170,6 +218,8 @@ def _safe_deterministic_fallback(
                 + ("Memory lookup was disabled." if not use_memory else "No engineer-verified past matches were found.")
             ),
             "differences_in_conditions": ["No verified historical baseline available for automated comparison."],
+            "condition_matrix": build_condition_matrix(request, matched_incidents),
+            "naive_rag_trap": None,
             "confidence": 0.25,
             "model_used": "deterministic-fallback",
             "warning": f"LLM returned malformed JSON after retries; used safe fallback ({reason}).",
@@ -194,6 +244,8 @@ def _safe_deterministic_fallback(
             f"LLM JSON parsing failed ({reason})."
         ),
         "differences_in_conditions": diffs or ["Environment fields match closely."],
+        "condition_matrix": build_condition_matrix(request, matched_incidents),
+        "naive_rag_trap": None,
         "confidence": 0.45 if applies != "no" else 0.3,
         "model_used": "deterministic-fallback",
         "warning": f"LLM returned malformed JSON after retries; used safe fallback ({reason}).",
@@ -290,6 +342,7 @@ class GroqReasoner:
                 parsed = _extract_json_object(raw_text)
                 validated = _validate_reasoning_payload(parsed)
                 validated["model_used"] = model
+                validated["condition_matrix"] = build_condition_matrix(request, matched_incidents)
                 validated["warning"] = (
                     f"Fallback model {model} used." if model != settings.primary_model else None
                 )
@@ -298,6 +351,8 @@ class GroqReasoner:
                 if (not use_memory or verified_count == 0) and validated["applies"] == "yes":
                     validated["applies"] = "no"
                     validated["confidence"] = min(validated["confidence"], 0.45)
+                if validated["applies"] == "yes" or not matched_incidents:
+                    validated["naive_rag_trap"] = None
                 return validated
             except (ValueError, json.JSONDecodeError) as exc:
                 msg = f"{model} malformed JSON: {exc}"

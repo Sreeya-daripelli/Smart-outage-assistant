@@ -191,6 +191,11 @@
 
           <div id="rec-warning" class="banner banner-warn hidden"></div>
 
+          <div id="trap-avoided-box" class="trap-box hidden">
+            <div class="trap-title">TRAP AVOIDED — WHY PLAIN SEARCH FAILS HERE</div>
+            <p id="trap-avoided-text" class="body-text"></p>
+          </div>
+
           <div class="action-card">
             <div class="section-label">WHAT TO DO</div>
             <p id="recommended-fix-text" class="action-text"></p>
@@ -201,8 +206,25 @@
             <p id="reasoning-text" class="body-text"></p>
           </div>
 
+          <div id="condition-matrix-wrap" class="info-card hidden">
+            <div class="section-label">SIDE-BY-SIDE CONDITION CHECK</div>
+            <div class="matrix-wrap">
+              <table class="matrix-table">
+                <thead>
+                  <tr>
+                    <th>Check</th>
+                    <th>Current</th>
+                    <th>Past Memory</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="condition-matrix-body"></tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="info-card">
-            <div class="section-label">WHAT MATCHES OR DIFFERS</div>
+            <div class="section-label">KEY DIFFERENCES</div>
             <ul id="differences-list" class="diff-list"></ul>
           </div>
 

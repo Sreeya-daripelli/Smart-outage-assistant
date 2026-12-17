@@ -136,6 +136,8 @@ async def analyze_incident(payload: IncidentRequest) -> IncidentResponse:
         applies=reasoning_result["applies"],
         reasoning=reasoning_result["reasoning"],
         differences_in_conditions=reasoning_result["differences_in_conditions"],
+        condition_matrix=reasoning_result.get("condition_matrix", []),
+        naive_rag_trap=reasoning_result.get("naive_rag_trap"),
         confidence=reasoning_result["confidence"],
         matched_incidents=matched_incidents,
         used_memory=payload.use_memory,
@@ -156,7 +158,7 @@ async def submit_feedback(payload: FeedbackRequest) -> FeedbackResponse:
             detail=f"Incident '{payload.incident_id}' not found. Run POST /incident or check GET /incidents.",
         )
 
-    updated = await hindsight_memory.retain_feedback(
+    updated, learned_guardrail = await hindsight_memory.retain_feedback(
         incident=incident,
         fix_applied=payload.fix_applied,
         outcome=payload.outcome,
@@ -169,6 +171,7 @@ async def submit_feedback(payload: FeedbackRequest) -> FeedbackResponse:
         verified_status=updated.verified_status,
         outcome=payload.outcome,
         hindsight_retained=True,
+        learned_guardrail=learned_guardrail,
         message=(
             f"Feedback recorded in Hindsight for {updated.id}: fix marked '{payload.outcome}' "
             f"and status updated to '{updated.verified_status}'."
@@ -178,11 +181,18 @@ async def submit_feedback(payload: FeedbackRequest) -> FeedbackResponse:
 
 @app.get("/incidents")
 async def list_incidents():
-    """List all stored incidents from the synchronized ledger."""
+    """List all stored incidents and memory intelligence stats from the synchronized ledger."""
     incidents = await incident_store.list_all()
+    verified_count = sum(1 for inc in incidents if inc.verified_status == "verified")
+    failed_remembered = sum(len(inc.fixes_that_failed) for inc in incidents)
     return {
         "bank_id": settings.hindsight_bank_id,
         "count": len(incidents),
+        "stats": {
+            "verified_count": verified_count,
+            "unverified_count": len(incidents) - verified_count,
+            "failed_attempts_remembered": failed_remembered,
+        },
         "incidents": [inc.model_dump() for inc in incidents],
     }
 

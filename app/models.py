@@ -76,6 +76,15 @@ class MatchedIncidentSummary(BaseModel):
     recalled_excerpt: str = ""
 
 
+class ConditionCheck(BaseModel):
+    """Side-by-side comparison of one environment dimension against top recalled memory."""
+
+    dimension: str
+    incoming: str
+    recalled: str
+    status: Literal["match", "partial", "mismatch"]
+
+
 class IncidentResponse(BaseModel):
     """Triage response returned by POST /incident."""
 
@@ -84,6 +93,8 @@ class IncidentResponse(BaseModel):
     applies: Literal["yes", "partly", "no"]
     reasoning: str
     differences_in_conditions: list[str] = Field(default_factory=list)
+    condition_matrix: list[ConditionCheck] = Field(default_factory=list)
+    naive_rag_trap: Optional[str] = None
     confidence: float = Field(ge=0.0, le=1.0)
     matched_incidents: list[MatchedIncidentSummary] = Field(default_factory=list)
     used_memory: bool = True
@@ -109,4 +120,5 @@ class FeedbackResponse(BaseModel):
     verified_status: Literal["verified", "unverified"]
     outcome: Literal["worked", "failed"]
     hindsight_retained: bool
+    learned_guardrail: Optional[str] = None
     message: str

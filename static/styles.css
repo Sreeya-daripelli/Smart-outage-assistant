@@ -935,6 +935,70 @@ textarea:focus {
   color: #92400e;
 }
 
+.trap-box {
+  background: #fff1f2;
+  border: 1px solid #fda4af;
+  border-left: 4px solid var(--danger);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+
+.trap-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--danger);
+  margin-bottom: 4px;
+}
+
+.matrix-wrap {
+  overflow-x: auto;
+}
+
+.matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.matrix-table th,
+.matrix-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.matrix-table th {
+  color: var(--text-muted);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.matrix-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.matrix-match {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.matrix-partial {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.matrix-mismatch {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .mono {
   font-family: var(--font-mono);
 }

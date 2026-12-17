@@ -215,27 +215,36 @@ class HindsightMemoryManager:
         fix_applied: str,
         outcome: str,
         notes: str,
-    ) -> IncidentRecord:
-        """Record engineer feedback on an incident and write both updated incident + feedback event to Hindsight."""
+    ) -> tuple[IncidentRecord, Optional[str]]:
+        """Record engineer feedback on an incident and write incident, feedback, and learned guardrails to Hindsight."""
+        learned_guardrail: Optional[str] = None
+
         if outcome == "worked":
             incident.fix_that_worked = fix_applied
             if notes and not incident.root_cause:
                 incident.root_cause = notes
             incident.verified_status = "verified"
         else:
+            why_text = notes or "Engineer marked fix as failed under these environment conditions."
+            cond_text = (
+                f"service={incident.environment.service}, version={incident.environment.version}, "
+                f"region={incident.environment.region}, load={incident.environment.load}, "
+                f"config={incident.environment.config or 'default'}"
+            )
             incident.fixes_that_failed.append(
                 FailedFixAttempt(
                     fix=fix_applied,
-                    why_failed=notes or "Engineer marked fix as failed under these environment conditions.",
-                    conditions=(
-                        f"service={incident.environment.service}, version={incident.environment.version}, "
-                        f"region={incident.environment.region}, load={incident.environment.load}, "
-                        f"config={incident.environment.config or 'default'}"
-                    ),
+                    why_failed=why_text,
+                    conditions=cond_text,
                 )
             )
             # An engineer-verified failure is trusted negative evidence in memory.
             incident.verified_status = "verified"
+            learned_guardrail = (
+                f"GUARDRAIL ({incident.environment.service} {incident.environment.version}): "
+                f"Do NOT apply '{fix_applied}' when {incident.environment.config or 'conditions match'} — "
+                f"failed in {incident.id}: {why_text}"
+            )
 
         # 1) Replace the incident document in Hindsight so its verified_status and fix history stay authoritative.
         await self.retain_incident(incident)
@@ -271,15 +280,38 @@ class HindsightMemoryManager:
                 tags=[
                     "feedback",
                     f"outcome:{outcome}",
-                    f"status:verified",
+                    "status:verified",
                     f"service:{incident.environment.service}",
                 ],
                 update_mode="replace",
             )
+
+            # 3) On failed fixes, retain an explicit anti-pattern guardrail rule so future alerts avoid this trap.
+            if learned_guardrail:
+                rule_doc_id = f"{incident.id}-guardrail-{len(incident.fixes_that_failed)}"
+                await self.client.aretain(
+                    bank_id=settings.hindsight_bank_id,
+                    content=learned_guardrail,
+                    context=f"Learned anti-pattern guardrail from failed fix on {incident.id}.",
+                    document_id=rule_doc_id,
+                    metadata={
+                        "incident_id": incident.id,
+                        "type": "guardrail",
+                        "service": incident.environment.service,
+                        "verified_status": "verified",
+                    },
+                    tags=[
+                        "guardrail",
+                        "anti-pattern",
+                        "status:verified",
+                        f"service:{incident.environment.service}",
+                    ],
+                    update_mode="replace",
+                )
         except Exception as exc:
             raise _translate_exception(exc, "retain feedback") from exc
 
-        return incident
+        return incident, learned_guardrail
 
     async def recall_similar_incidents(
         self, request: IncidentRequest
@@ -321,9 +353,11 @@ class HindsightMemoryManager:
         for item in results:
             meta = getattr(item, "metadata", None) or {}
             doc_id = getattr(item, "document_id", None) or meta.get("incident_id")
-            # Feedback docs use "{incident_id}-feedback-N"
+            # Feedback & guardrail docs use "{incident_id}-feedback-N" / "{incident_id}-guardrail-N"
             if doc_id and "-feedback-" in doc_id:
                 doc_id = doc_id.split("-feedback-")[0]
+            elif doc_id and "-guardrail-" in doc_id:
+                doc_id = doc_id.split("-guardrail-")[0]
             text = getattr(item, "text", "") or ""
             scores = getattr(item, "scores", None) or {}
             score = 0.0

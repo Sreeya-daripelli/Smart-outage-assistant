@@ -138,7 +138,9 @@ async function fetchIncidents() {
       throw new Error(data.detail || "Failed to load saved incidents.");
     }
     allIncidents = data.incidents || [];
-    el("bank-badge").textContent = `Memory: ${allIncidents.length} saved`;
+    const stats = data.stats || {};
+    const failedTotal = stats.failed_attempts_remembered || 0;
+    el("bank-badge").textContent = `Memory: ${allIncidents.length} saved · ${failedTotal} failed blocked`;
     el("ledger-count").textContent = String(allIncidents.length);
     el("nav-ledger-count").textContent = String(allIncidents.length);
     renderMemoryGrid();
@@ -227,11 +229,40 @@ function renderRecommendation(data) {
     warnBox.classList.add("hidden");
   }
 
+  const trapBox = el("trap-avoided-box");
+  if (data.naive_rag_trap) {
+    el("trap-avoided-text").textContent = data.naive_rag_trap;
+    trapBox.classList.remove("hidden");
+  } else {
+    trapBox.classList.add("hidden");
+  }
+
   el("recommended-fix-text").textContent = data.recommended_fix;
   el("reasoning-text").textContent = data.reasoning;
   el("fix-applied").value = data.recommended_fix || "";
   el("feedback-notes").value = "";
   el("feedback-status").classList.add("hidden");
+
+  const matrixWrap = el("condition-matrix-wrap");
+  const matrixBody = el("condition-matrix-body");
+  matrixBody.innerHTML = "";
+  const matrixRows = data.condition_matrix || [];
+  if (matrixRows.length) {
+    for (const row of matrixRows) {
+      const label = row.status === "match" ? "MATCH" : row.status === "partial" ? "PARTIAL" : "DIFFERS";
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><strong>${escapeHtml(row.dimension)}</strong></td>
+        <td class="mono">${escapeHtml(row.incoming)}</td>
+        <td class="mono">${escapeHtml(row.recalled)}</td>
+        <td><span class="matrix-badge matrix-${escapeHtml(row.status)}">${label}</span></td>
+      `;
+      matrixBody.appendChild(tr);
+    }
+    matrixWrap.classList.remove("hidden");
+  } else {
+    matrixWrap.classList.add("hidden");
+  }
 
   const reflectBox = el("reflection-box");
   if (data.hindsight_reflection) {
@@ -376,7 +407,9 @@ async function submitFeedback(outcome) {
       throw new Error(data.detail || "Failed to record feedback.");
     }
     const statusBox = el("feedback-status");
-    statusBox.textContent = data.message;
+    statusBox.innerHTML = data.learned_guardrail
+      ? `${escapeHtml(data.message)}<br/><strong>New Hindsight Guardrail Learned:</strong> ${escapeHtml(data.learned_guardrail)}`
+      : escapeHtml(data.message);
     statusBox.classList.remove("hidden");
     await fetchIncidents();
   } catch (err) {
